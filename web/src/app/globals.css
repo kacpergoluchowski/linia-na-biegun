@@ -66,9 +66,16 @@ body {
   }
 }
 
-/* A gust of snowflakes sweeps between the background and the content.
-   Its element sits before the page in the DOM, which sets that order. */
-::view-transition-group(snow-gust) {
+/* A gust of snowflakes sweeps between the background and the content, only
+   for the wind transitions. Its element sits before the page in the DOM,
+   which puts it below the content. */
+::view-transition-old(snow-gust),
+::view-transition-new(snow-gust) {
+  display: none;
+}
+:active-view-transition-type(nav-forward, nav-back)::view-transition-group(
+  snow-gust
+) {
   background-image:
     radial-gradient(ellipse 22px 2.5px, #fff8ec 50%, transparent 100%),
     radial-gradient(ellipse 12px 2px, #fff8ec 50%, transparent 100%),
@@ -82,10 +89,6 @@ body {
     40px 60px,
     120px 30px;
   animation: 900ms cubic-bezier(0.3, 0, 0.4, 1) both gust;
-}
-::view-transition-old(snow-gust),
-::view-transition-new(snow-gust) {
-  display: none;
 }
 :active-view-transition-type(nav-back)::view-transition-group(snow-gust) {
   animation-name: gust-back;

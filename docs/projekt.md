@@ -128,16 +128,27 @@ Każda postać = awatar + głos + prompt z osobowością + pierwsza kwestia. Wsz
 
 - **Web (`web/`):** Next.js 16 (App Router) + React 19, TypeScript `strict`, Tailwind CSS 4, pnpm. Fonty Fraunces i Inter przez `next/font`. Bez biblioteki UI, globalnego store'a, ORM, auth i analityki.
 - **Biblioteki web:** `livekit-client`, `@livekit/components-react`, `livekit-server-sdk`, `zod`, `@upstash/redis`, `@upstash/ratelimit`. Dev: ESLint, Prettier, Vitest.
-- **Struktura web:** `src/app/` (ekrany: `/`, `formularz`, `kontakty`, `rozmowa/[postac]`, `prywatnosc`; API: `api/session`, `api/call`), `src/components/`, `src/lib/`, `public/images/`.
+- **Struktura web:** `src/app/(scena)/` (wspólne tło i stopka: `/`, `formularz`, `kontakty`, `prywatnosc`), `src/app/rozmowa/[postac]` (ekran rozmowy i Server Action `startCall`), `src/components/`, `src/lib/`, `public/`.
+- **Formularz:** Server Action `formularz/actions.ts` (bez osobnego endpointu): rate limit po IP, walidacja `zod` (`lib/child.ts`, jeden schemat dla formularza i serwera), zapis w Redisie z TTL 24 h, cookie `lnb_session` (`httpOnly`, `SameSite=Lax`, `Secure` na produkcji), przekierowanie do `/kontakty`.
+- **Postacie po stronie web:** `lib/characters.ts`. Identyfikatory (`mikolaj`, `elf`, `pani-mikolajowa`) muszą się zgadzać z `SUPPORTED_CHARACTERS` w agencie. Flaga `callable` decyduje, kto już odbiera (na razie tylko Mikołaj, reszta: „Wkrótce dostępny/dostępna”).
+- **Książka telefoniczna** zwraca się do dziecka w mianowniku („Zosia, do kogo dzwonimy?”), więc imion nie trzeba odmieniać. Bez sesji przekierowuje do formularza.
 - **Realtime:** LiveKit Cloud + LiveKit Agents (Python).
 - **STT:** Deepgram albo ElevenLabs Scribe (do przetestowania na mowie dzieci po polsku).
 - **LLM:** szybki model tekstowy (np. Claude Haiku albo mały model OpenAI). Alternatywa do porównania: OpenAI Realtime (speech-to-speech), ale bez własnego głosu.
 - **TTS:** ElevenLabs, z osobnym, zaprojektowanym (Voice Design) głosem dla każdej postaci. Mikołaj: wyraźnie starszy pan, mówi wolno (`ELEVEN_SPEED` ok. 0.85). Domyślne głosy ElevenLabs wygasają 31.12.2026, więc docelowo tylko własne głosy z Voice Design.
 - **Wykrywanie końca wypowiedzi:** turn detector od LiveKit (dzieci robią długie pauzy).
 - **Awatar:** **Anam** (wybrany 7.12.2026 po teście: wyraźnie lepszy ruch ust i jakość niż Simli). Awatar „św. Mikołaj” stworzony ze zdjęcia `design/mikolaj-avatar.png`, kadr poziomy. Dostawcę zmienia `AVATAR_PROVIDER` w `.env` (anam | liveavatar | simli | none). Do rozważenia: osobny awatar w wersji pionowej na telefony, model `cara-4.1-express` dla mniejszego opóźnienia, HeyGen LiveAvatar jako alternatywa do porównania.
-- **Dane sesji i liczniki:** Redis z TTL (np. Upstash).
+- **Dane sesji i liczniki:** Redis z TTL (Upstash).
+- **Start rozmowy:** Server Action `startCall` (`rozmowa/[postac]/actions.ts`), kolejno: czy postać odbiera, rate limit po IP (6 rozmów / 10 min), sesja, wyłącznik i budżet (`lib/call-budget.ts`). Potem `lib/livekit.ts` tworzy losowy pokój, wzywa agenta po nazwie `linia-na-biegun` z danymi w metadanych (serwer → serwer) i zwraca przeglądarce tylko token do tego pokoju (10 min na dołączenie, wolno nadawać wyłącznie mikrofon).
+- **Budżet dzienny:** `CALL_DAILY_MINUTES` (na start 60). Każda rozmowa rezerwuje z góry pełne 5 minut (`CALL_MAX_SECONDS`), więc budżetu nie da się przekroczyć. Licznik zeruje się o północy czasu polskiego.
+- **Wyłącznik awaryjny:** w konsoli Upstash `SET calls:off 1` od razu blokuje nowe rozmowy, `DEL calls:off` je włącza. Bez redeployu.
+- **Ekran rozmowy:** serwer prerenderuje ekran „Dzwonię do…”, LiveKit działa tylko w przeglądarce i tylko na tej trasie. Stany: dzwonienie → rozmowa → koniec albo błąd (brak mikrofonu, zerwane połączenie, nikt nie odbiera po 25 s, linia zajęta, pełny grafik, wyłącznik). Kamera dziecka to tylko lokalny podgląd, nigdy nie jest wysyłana. Wyjście ze strony rozłącza; powrót na stronę (także przez ukryte strony React `<Activity>` w Next 16) dzwoni od nowa.
+- **Agent** czeka na dziecko najwyżej 30 s i dopiero wtedy uruchamia awatar. Gdy dziecko się rozłączy albo minie limit, pokój jest usuwany razem z awatarem.
+- **Przebieg rozmowy w agencie:** gdy dziecko się żegna („pa pa”), model wywołuje narzędzie `end_call` (`EndCallTool` z LiveKit), Mikołaj się żegna i rozmowa się kończy. Po 12 s ciszy Mikołaj zagaduje, a po kolejnych 12 s żegna się i kończy. Przerwanie wymaga co najmniej 0,8 s mowy i jednego rozpoznanego słowa; po fałszywym przerwaniu Mikołaj kończy zdanie.
+- **Dźwięk i wskaźnik na ekranie rozmowy:** podczas łączenia gra własny, syntetyzowany sygnał (`public/sounds/ringing.mp3`, gra po kliknięciu „Zadzwoń”; przy wejściu prosto z adresu przeglądarka może go zablokować). Złota obwódka wokół przycisku mikrofonu pokazuje, że dziecko jest słyszane (głośność liczona lokalnie).
+- **CSP** w `next.config.ts`: tylko własna domena plus `*.livekit.cloud` (Turnstile dojdzie razem z widżetem).
 - **Ochrona:** Cloudflare Turnstile, rate limiting.
-- **Deploy:** Vercel (frontend i API), agent na LiveKit Cloud albo Fly.io/Railway, Sentry.
+- **Deploy:** strona na Vercelu (`fra1`, z GitHuba), agent na LiveKit Cloud (`eu-central`, `lk agent create/deploy`). Instrukcja krok po kroku: `docs/deploy.md`.
 
 Pierwszy krok techniczny: szybkie demo samego pipeline'u i pomiar latencji end-to-end po polsku (cel: poniżej 1 s do pierwszego dźwięku postaci).
 
@@ -147,8 +158,8 @@ Pierwszy krok techniczny: szybkie demo samego pipeline'u i pomiar latencji end-t
 
 1. Formularz → backend zapisuje dane w Redisie pod losowym ID sesji, **TTL 24h**.
 2. Backend ustawia cookie `httpOnly` wyłącznie z ID sesji. W przeglądarce nie ma danych dziecka.
-3. „Zadzwoń” → backend odczytuje sesję, sprawdza bezpieczniki, generuje token LiveKit z danymi dziecka w metadanych pokoju.
-4. Agent czyta metadane i wstawia je do promptu. Dane nie wracają do frontu.
+3. „Zadzwoń” → backend odczytuje sesję, sprawdza bezpieczniki i wzywa agenta przez API LiveKit z danymi dziecka w metadanych wezwania. Przeglądarka dostaje tylko token do pokoju, bez danych dziecka.
+4. Agent jeszcze raz przycina i czyści dane, a w prompcie oddziela je od instrukcji jako informacje od rodzica, nie polecenia.
 5. Po 24h dane same znikają.
 
 - Bez nagrywania rozmów i bez zapisywania transkrypcji. U dostawców sprawdzić opcje zero data retention.

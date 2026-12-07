@@ -1,6 +1,10 @@
-"""Agent Świętego Mikołaja (demo pipeline'u).
+"""Agent postaci z Linii na Biegun.
 
-STT (Deepgram) -> LLM (OpenAI) -> TTS (ElevenLabs) -> opcjonalnie awatar wideo (Simli).
+Aplikacja web wzywa agenta po nazwie (AGENT_NAME) do nowego pokoju i przekazuje
+w metadanych zgłoszenie rozmowy:
+{"character": "mikolaj", "child": {...}, "maxSeconds": 300}
+
+STT (Deepgram) -> LLM (OpenAI) -> TTS (ElevenLabs) -> awatar wideo (Anam).
 """
 
 from __future__ import annotations
@@ -9,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+from dataclasses import dataclass
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -18,40 +23,83 @@ from livekit.agents import (
     ConversationItemAddedEvent,
     JobContext,
     TurnHandlingOptions,
+    UserStateChangedEvent,
     cli,
     inference,
+    room_io,
 )
+from livekit.agents.beta.tools import EndCallTool
 from livekit.plugins import anam, deepgram, elevenlabs, liveavatar, openai, simli
 
-from prompts import DEMO_CHILD, SANTA_GOODBYE, Child, santa_greeting, santa_instructions
+from prompts import (
+    DEMO_CHILD,
+    END_CALL_HINT,
+    SANTA_CHILD_SAID_GOODBYE,
+    SANTA_GOODBYE,
+    SANTA_SILENCE_GOODBYE,
+    SANTA_SILENCE_NUDGE,
+    Child,
+    santa_greeting,
+    santa_instructions,
+)
 
 load_dotenv()
 
 logger = logging.getLogger("mikolaj")
 
+# Musi się zgadzać z AGENT_NAME w web/src/lib/livekit.ts.
+AGENT_NAME = "linia-na-biegun"
+# Górna granica długości rozmowy. Web może zażądać krótszej, nigdy dłuższej.
 MAX_CALL_SECONDS = int(os.getenv("MAX_CALL_SECONDS", "300"))
 GOODBYE_BEFORE_END_SECONDS = 25
+# Po tylu sekundach ciszy (dziecko i Mikołaj milczą) Mikołaj zagaduje.
+# Gdy cisza trwa dalej, żegna się i kończy rozmowę.
+SILENCE_SECONDS = 12
+# Tyle czekamy, aż dziecko dołączy do pokoju. Awatar startuje dopiero potem,
+# więc porzucone połączenie nic nie kosztuje.
+PARTICIPANT_WAIT_SECONDS = 30
+# Identyfikatory jak w web/src/lib/characters.ts. Elf i Pani Mikołajowa dojdą później.
+SUPPORTED_CHARACTERS = {"mikolaj"}
 
 
-def read_child(ctx: JobContext) -> Child:
-    """Dane dziecka przychodzą jako JSON w metadanych dispatchu albo pokoju.
-    W demo (bez backendu) używamy danych testowych."""
-    for raw in (ctx.job.metadata, ctx.room.metadata):
-        if not raw:
-            continue
-        try:
-            data = json.loads(raw)
-            child_data = data.get("child", data) if isinstance(data, dict) else None
-            if isinstance(child_data, dict) and child_data.get("name"):
-                return Child.from_dict(child_data)
-        except json.JSONDecodeError:
-            logger.warning("Nieprawidłowy JSON w metadanych, używam danych testowych")
-    logger.info("Brak danych dziecka w metadanych, używam danych testowych (DEMO_CHILD)")
-    return DEMO_CHILD
+@dataclass(frozen=True)
+class CallRequest:
+    character: str
+    child: Child
+    max_seconds: int
+
+
+def read_call_request(ctx: JobContext) -> CallRequest:
+    """Zgłoszenie rozmowy z metadanych wezwania. Bez metadanych (tryb console)
+    rozmawiamy z Mikołajem i testową Zosią. Błędne zgłoszenie rzuca ValueError."""
+    if not ctx.job.metadata:
+        return CallRequest("mikolaj", DEMO_CHILD, MAX_CALL_SECONDS)
+
+    data = json.loads(ctx.job.metadata)  # JSONDecodeError dziedziczy po ValueError
+    if not isinstance(data, dict) or not isinstance(data.get("child"), dict):
+        raise ValueError("brak danych dziecka w metadanych")
+    character = data.get("character")
+    if character not in SUPPORTED_CHARACTERS:
+        raise ValueError(f"nieobsługiwana postać: {character!r}")
+
+    max_seconds = int(data.get("maxSeconds", MAX_CALL_SECONDS))
+    return CallRequest(
+        character=character,
+        child=Child.from_dict(data["child"]),
+        max_seconds=min(max(max_seconds, 60), MAX_CALL_SECONDS),
+    )
+
+
+async def end_call(ctx: JobContext, reason: str) -> None:
+    """Kończy rozmowę, zanim zaczęła się sesja. Usunięcie pokoju rozłącza dziecko,
+    a przeglądarka pokaże błąd połączenia."""
+    logger.info("Rozmowa nie wystartowała: %s", reason)
+    await ctx.delete_room()
+    ctx.shutdown(reason=reason)
 
 
 async def start_avatar(session: AgentSession, ctx: JobContext) -> None:
-    provider = os.getenv("AVATAR_PROVIDER", "simli").strip().lower()
+    provider = os.getenv("AVATAR_PROVIDER", "anam").strip().lower()
     name = "Święty Mikołaj"
     try:
         if provider == "anam":
@@ -86,7 +134,19 @@ async def start_avatar(session: AgentSession, ctx: JobContext) -> None:
 
 class Santa(Agent):
     def __init__(self, child: Child) -> None:
-        super().__init__(instructions=santa_instructions(child))
+        super().__init__(
+            instructions=santa_instructions(child),
+            tools=[
+                # Dziecko mówi „pa pa”: Mikołaj się żegna, a po pożegnaniu sesja się zamyka
+                # (pokój usuwa delete_room_on_close). Nie działa w trakcie powitania.
+                EndCallTool(
+                    extra_description=END_CALL_HINT,
+                    end_instructions=SANTA_CHILD_SAID_GOODBYE,
+                    delete_room=False,
+                    ignore_on_enter=True,
+                )
+            ],
+        )
         self.child = child
 
     async def on_enter(self) -> None:
@@ -97,11 +157,24 @@ class Santa(Agent):
 server = AgentServer()
 
 
-@server.rtc_session()
+# agent_name: agent nie dołącza sam do każdego pokoju, tylko gdy web go wezwie.
+@server.rtc_session(agent_name=AGENT_NAME)
 async def entrypoint(ctx: JobContext) -> None:
+    try:
+        call = read_call_request(ctx)
+    except ValueError as e:
+        await end_call(ctx, f"nieprawidłowe zgłoszenie rozmowy ({e})")
+        return
+
     await ctx.connect()
-    child = read_child(ctx)
-    logger.info("Start rozmowy z dzieckiem: %s", child.name)
+    if not ctx.is_fake_job():
+        try:
+            await asyncio.wait_for(ctx.wait_for_participant(), PARTICIPANT_WAIT_SECONDS)
+        except TimeoutError:
+            await end_call(ctx, "dziecko nie dołączyło do rozmowy")
+            return
+
+    logger.info("Start rozmowy: %s, maks. %s s", call.character, call.max_seconds)
 
     session = AgentSession(
         stt=deepgram.STT(
@@ -132,7 +205,16 @@ async def entrypoint(ctx: JobContext) -> None:
                 "max_delay": float(os.getenv("ENDPOINT_MAX_DELAY", "2.0")),
             },
             preemptive_generation={"enabled": True},
+            interruption={
+                # Kaszel, szelest albo samo „yyy” nie przerywa Mikołaja: potrzeba
+                # dłuższej wypowiedzi z co najmniej jednym rozpoznanym słowem.
+                "min_duration": 0.8,
+                "min_words": 1,
+                # Gdy przerwanie okaże się fałszywe, Mikołaj kończy swoje zdanie.
+                "resume_false_interruption": True,
+            },
         ),
+        user_away_timeout=SILENCE_SECONDS,
     )
 
     # Logowanie opóźnień każdej tury: ile mija od końca wypowiedzi dziecka
@@ -170,22 +252,59 @@ async def entrypoint(ctx: JobContext) -> None:
     else:
         logger.info("Tryb console: bez awatara, tylko głos")
 
-    # record=False: rozmowy nie są nagrywane (obiecujemy to rodzicom).
-    await session.start(agent=Santa(child), room=ctx.room, record=False)
+    await session.start(
+        agent=Santa(call.child),
+        room=ctx.room,
+        room_options=room_io.RoomOptions(
+            # Dziecko tylko mówi; wiadomości tekstowych z przeglądarki nie przyjmujemy.
+            text_input=False,
+            # Gdy dziecko się rozłączy, pokój znika razem z awatarem.
+            delete_room_on_close=True,
+        ),
+        # Rozmowy nie są nagrywane (obiecujemy to rodzicom).
+        record=False,
+    )
 
-    # Twardy limit długości rozmowy: Mikołaj sam się żegna, potem kończymy.
-    async def _call_timer() -> None:
-        await asyncio.sleep(max(MAX_CALL_SECONDS - GOODBYE_BEFORE_END_SECONDS, 10))
-        logger.info("Limit czasu: Mikołaj się żegna")
+    # Pożegnanie z inicjatywy Mikołaja (limit czasu albo cisza). Mówi bez
+    # przerywania, a potem zamykamy sesję, co usuwa pokój razem z awatarem.
+    saying_goodbye = False
+
+    async def _say_goodbye(instructions: str, reason: str) -> None:
+        nonlocal saying_goodbye
+        if saying_goodbye:
+            return
+        saying_goodbye = True
+        logger.info("Mikołaj się żegna: %s", reason)
         try:
-            handle = session.generate_reply(
-                instructions=SANTA_GOODBYE, allow_interruptions=False
-            )
+            handle = session.generate_reply(instructions=instructions, allow_interruptions=False)
             await asyncio.wait_for(handle.wait_for_playout(), timeout=GOODBYE_BEFORE_END_SECONDS)
         except Exception:
             logger.exception("Problem przy pożegnaniu")
         await asyncio.sleep(2)
-        ctx.shutdown(reason="limit czasu rozmowy")
+        session.shutdown()
+
+    # Cisza: najpierw Mikołaj zagaduje, a jeśli dziecko dalej milczy, żegna się.
+    silent_rounds = 0
+    silence_goodbye: asyncio.Task[None] | None = None
+
+    @session.on("user_state_changed")
+    def _on_user_state(ev: UserStateChangedEvent) -> None:
+        nonlocal silent_rounds, silence_goodbye
+        if ev.new_state == "speaking":
+            silent_rounds = 0
+        elif ev.new_state == "away" and not saying_goodbye:
+            silent_rounds += 1
+            if silent_rounds == 1:
+                session.generate_reply(instructions=SANTA_SILENCE_NUDGE)
+            else:
+                silence_goodbye = asyncio.create_task(
+                    _say_goodbye(SANTA_SILENCE_GOODBYE, "dziecko milczy")
+                )
+
+    # Twardy limit długości rozmowy.
+    async def _call_timer() -> None:
+        await asyncio.sleep(max(call.max_seconds - GOODBYE_BEFORE_END_SECONDS, 10))
+        await _say_goodbye(SANTA_GOODBYE, "limit czasu rozmowy")
 
     timer = asyncio.create_task(_call_timer())
 

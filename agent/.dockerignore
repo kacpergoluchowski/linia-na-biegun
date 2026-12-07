@@ -1,0 +1,15 @@
+# Sekrety nigdy nie trafiają do obrazu.
+.env
+.env.*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.cache/
+.ruff_cache/
+
+# Reszta niepotrzebna w obrazie
+.git
+.gitignore
+README.md

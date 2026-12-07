@@ -13,7 +13,10 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Linia na Biegun",
+  title: {
+    default: "Linia na Biegun",
+    template: "%s · Linia na Biegun",
+  },
   description:
     "Zadzwoń do Mikołaja. Prawdziwa rozmowa wideo z Mikołajem, Elfem albo Panią Mikołajową.",
 };
