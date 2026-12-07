@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-night: #0f1b3d;
+  --color-cream: #fff8ec;
+  --color-santa: #b3261e;
+  --color-hangup: #d93025;
+  --color-call: #2e9e4f;
+  --color-gold: #e8b84a;
+  --font-sans: var(--font-inter);
+  --font-serif: var(--font-fraunces);
+}
+
+body {
+  color-scheme: dark;
+  background: var(--color-night);
+  color: var(--color-cream);
+  font-family: var(--font-sans), sans-serif;
+}
+
+/* Page transitions: the page blows away like snow in a gust of wind. */
+
+::view-transition {
+  pointer-events: none;
+}
+
+/* The background, footer and logo stay put. */
+::view-transition-old(root) {
+  display: none;
+}
+::view-transition-new(root) {
+  animation: none;
+}
+
+::view-transition-old(.wind-forward),
+::view-transition-old(.wind-back) {
+  animation: 500ms cubic-bezier(0.55, 0, 1, 0.45) both wind-out;
+}
+::view-transition-new(.wind-forward),
+::view-transition-new(.wind-back) {
+  animation: 650ms cubic-bezier(0.2, 0.8, 0.2, 1) 300ms both wind-in;
+}
+::view-transition-old(.wind-forward),
+::view-transition-new(.wind-forward) {
+  --wind: 1;
+}
+::view-transition-old(.wind-back),
+::view-transition-new(.wind-back) {
+  --wind: -1;
+}
+
+@keyframes wind-out {
+  to {
+    transform: translateX(calc(var(--wind) * -40vw))
+      skewX(calc(var(--wind) * 14deg));
+    filter: blur(12px);
+    opacity: 0;
+  }
+}
+@keyframes wind-in {
+  from {
+    transform: translateX(calc(var(--wind) * 20vw))
+      skewX(calc(var(--wind) * -6deg));
+    filter: blur(10px);
+    opacity: 0;
+  }
+}
+
+/* A gust of snowflakes sweeps between the background and the content.
+   Its element sits before the page in the DOM, which sets that order. */
+::view-transition-group(snow-gust) {
+  background-image:
+    radial-gradient(ellipse 22px 2.5px, #fff8ec 50%, transparent 100%),
+    radial-gradient(ellipse 12px 2px, #fff8ec 50%, transparent 100%),
+    radial-gradient(ellipse 36px 3px, #fff8ecaa 45%, transparent 100%);
+  background-size:
+    190px 70px,
+    130px 55px,
+    310px 120px;
+  background-position:
+    0 0,
+    40px 60px,
+    120px 30px;
+  animation: 900ms cubic-bezier(0.3, 0, 0.4, 1) both gust;
+}
+::view-transition-old(snow-gust),
+::view-transition-new(snow-gust) {
+  display: none;
+}
+:active-view-transition-type(nav-back)::view-transition-group(snow-gust) {
+  animation-name: gust-back;
+}
+
+@keyframes gust {
+  0% {
+    transform: translateX(60vw) skewX(-20deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(-80vw) skewX(-20deg);
+    opacity: 0;
+  }
+}
+@keyframes gust-back {
+  0% {
+    transform: translateX(-60vw) skewX(20deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(80vw) skewX(20deg);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(*),
+  ::view-transition-new(*),
+  ::view-transition-group(*) {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+  }
+}

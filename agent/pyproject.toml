@@ -1,0 +1,12 @@
+[project]
+name = "linia-na-biegun-agent"
+version = "0.1.0"
+description = "Agent głosowo-wideo Świętego Mikołaja dla aplikacji Linia na Biegun"
+requires-python = ">=3.11"
+dependencies = [
+    "livekit-agents[deepgram,openai,elevenlabs,simli,anam,liveavatar]~=1.9",
+    "python-dotenv>=1.0",
+]
+
+[tool.uv]
+package = false
